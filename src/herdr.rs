@@ -1,4 +1,5 @@
 //! herdr integration: the CLI via `$HERDR_BIN_PATH`, and the send over its socket API.
+//! In a Rex terminal outside herdr, the send runs through the `rex` CLI instead (see [`rex`]).
 
 use std::collections::HashMap;
 use std::env;
@@ -11,6 +12,8 @@ use std::time::{Duration, Instant};
 use crate::logln;
 use crate::turn::Status;
 use serde::Deserialize;
+
+mod rex;
 
 #[derive(Debug, Deserialize)]
 struct AgentList {
@@ -410,12 +413,19 @@ pub struct PaneIds {
 impl PaneIds {
     /// The ids herdr launched this pane with; none outside herdr.
     pub fn from_env() -> Self {
+        if rex::active() {
+            return rex::ids();
+        }
         Self { workspace: var("HERDR_WORKSPACE_ID"), pane: var("HERDR_PANE_ID") }
     }
 }
 
 /// Stamp our pane's `reviewr` label unless the user named it; best effort, never waited on.
 pub fn label_pane(ids: &PaneIds) {
+    // Rex labels the block from the action that opens it.
+    if rex::active() {
+        return;
+    }
     let (Some(ws), Some(pane)) = (ids.workspace.clone(), ids.pane.clone()) else { return };
     thread::spawn(move || {
         // An unreadable listing stamps anyway: the rename fails too, and both log.
@@ -427,6 +437,9 @@ pub fn label_pane(ids: &PaneIds) {
 
 /// Clear our `reviewr` label on exit, waiting at most a bound.
 pub fn clear_pane_label(ids: &PaneIds) {
+    if rex::active() {
+        return;
+    }
     let (Some(ws), Some(pane)) = (ids.workspace.clone(), ids.pane.clone()) else { return };
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -447,6 +460,9 @@ fn current_label(ws: &str, pane: &str) -> Option<String> {
 
 /// This plugin's config directory from herdr, `None` when herdr cannot say.
 pub fn plugin_config_dir() -> Option<String> {
+    if rex::active() {
+        return rex::config_dir();
+    }
     let rx = herdr_on_thread(vec!["plugin".into(), "config-dir".into(), plugin_id()]);
     let Ok(answer) = rx.recv_timeout(ANSWER_BOUND) else {
         logln!("plugin config-dir unanswered after {ANSWER_BOUND:?}; no config directory");
@@ -459,12 +475,24 @@ pub fn plugin_config_dir() -> Option<String> {
 
 /// The agents herdr lists: the one `agent list` call.
 fn agent_list() -> Result<Vec<AgentPane>, HerdrError> {
+    if rex::active() {
+        return Ok(rex::snapshot()?.agents);
+    }
     parse_agents(&call(&["agent", "list"])?)
 }
 
 /// The lone agent, or the lone one in reviewr's tab, unless `choose`; else the picker over all.
 pub fn send_target(ids: &PaneIds, choose: bool) -> Result<SendTarget, SendError> {
     let (ws, me) = (ids.workspace.as_deref(), ids.pane.as_deref());
+    if rex::active() {
+        // One read of the session carries the agents, their terminals, and the window labels.
+        let snapshot = rex::snapshot()?;
+        let picked = candidates(&snapshot.agents, ws, me);
+        if picked.is_empty() {
+            return Err(SendError::NoAgent);
+        }
+        return Ok(target_among(&picked, &snapshot.tabs, Some(&snapshot.panes), me, choose));
+    }
     let agents = agent_list()?;
     // Candidates: agents in our workspace other than our pane, in herdr's own order.
     let picked = candidates(&agents, ws, me);
@@ -683,6 +711,14 @@ const SEND_BOUND: Duration = Duration::from_secs(5).saturating_add(ANSWER_BOUND)
 
 /// Paste literal text into the agent pane's input, unsubmitted, in one socket request.
 pub fn send_text(pane: &str, text: &str) -> Result<(), SendError> {
+    if rex::active() {
+        let data = pasted(text);
+        if data.len() > MAX_REQUEST_BYTES {
+            return Err(SendError::TooLarge);
+        }
+        ensure_ready(pane)?;
+        return Ok(rex::write(pane, &data)?);
+    }
     let Some(socket) = var_os("HERDR_SOCKET_PATH") else {
         logln!("no HERDR_SOCKET_PATH to send through");
         return Err(HerdrError::Unanswered.into());
@@ -942,6 +978,9 @@ fn pasted(text: &str) -> String {
 
 /// Focus the agent pane so the reviewer can add context and submit.
 pub fn focus(pane: &str) -> Result<(), HerdrError> {
+    if rex::active() {
+        return rex::focus(pane);
+    }
     call(&["agent", "focus", pane]).map(drop)
 }
 
