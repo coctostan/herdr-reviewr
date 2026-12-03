@@ -913,14 +913,23 @@ fn event_loop(
     let (world_tx, world_job_rx) = mpsc::channel::<crate::world::WorldJob>();
     let (world_res_tx, world_rx) = crate::wake::channel::<crate::world::WorldCompletion>(&waker);
     let _world_worker = crate::world::spawn(app.repo.clone(), world_job_rx, world_res_tx);
-    // herdr pushes focus, this pane's moves, and agent statuses; outside herdr nothing connects.
+    // herdr pushes focus, this pane's moves, and agent statuses; in a Rex terminal, `rex events`
+    // does; elsewhere nothing connects.
     let (herdr_tx, herdr_rx) = crate::wake::channel::<crate::herdr_socket::HerdrEvent>(&waker);
     // The pane as herdr last saw it, since a move or an earlier switch leaves the environment's stale.
-    let herdr = herdr::socket_path().zip(app.herdr.ids.pane.clone()).and_then(|(socket, pane)| {
-        crate::herdr_socket::Connection::start(socket, pane, app.repo.clone(), herdr_tx)
-            .inspect_err(|e| logln!("herdr connection did not start: {e}"))
-            .ok()
-    });
+    let herdr = match (herdr::socket_path(), app.herdr.ids.pane.clone()) {
+        (Some(socket), Some(pane)) => {
+            crate::herdr_socket::Connection::start(socket, pane, app.repo.clone(), herdr_tx)
+                .inspect_err(|e| logln!("herdr connection did not start: {e}"))
+                .ok()
+        }
+        (None, Some(block)) if herdr::rex::active() => {
+            crate::herdr_socket::Connection::start_rex(block, app.repo.clone(), herdr_tx)
+                .inspect_err(|e| logln!("rex connection did not start: {e}"))
+                .ok()
+        }
+        _ => None,
+    };
     // What changed in the worktree, its git files and the config.
     let (watch_tx, watch_rx) = crate::wake::channel::<crate::watch::WatchEvent>(&waker);
     // Its writes reach turn tracking directly, so a terminal editor holding the loop delays nothing.

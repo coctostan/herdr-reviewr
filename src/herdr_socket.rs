@@ -15,6 +15,8 @@ use crate::logln;
 use crate::schedule::Backoff;
 use crate::turn::{Status, TurnFeed, TurnHost, TurnNews, TurnReport, Wrote};
 
+mod rex;
+
 /// The first herdr whose socket has everything this connection reads: `session.snapshot`,
 /// subscriptions that start live, `events_lost`, and the move events.
 pub const MIN_VERSION: (u32, u32, u32) = (0, 9, 3);

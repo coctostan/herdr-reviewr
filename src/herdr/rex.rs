@@ -1,13 +1,5 @@
-//! Rex integration: the send, run through the `rex` CLI when reviewr runs in a Rex terminal.
-//!
-//! Rex (<https://www.superlogical.com/rex>) marks each of its terminals with `REX_BLOCK` and points
-//! its CLI at the right server with `REX_SERVER`. Its session stands in for herdr's workspace, its
-//! window (a tab in the app) for herdr's tab, and its terminal block for herdr's pane. An agent is
-//! a terminal whose foreground program, or the program reporting its status through the Program
-//! Status Protocol, is a known coding agent; its lifecycle state comes from that report.
-//!
-//! herdr wins when both are present: a herdr pane inside a Rex terminal carries
-//! `HERDR_SOCKET_PATH`, and then this module stays out of the way.
+//! Rex (<https://www.superlogical.com/rex>) through its `rex` CLI: a session is a workspace, a
+//! window a tab, a terminal block a pane, and an agent a terminal running or reporting one.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +8,7 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
-use super::{AgentPane, HerdrError, PaneEntry, PaneIds, PaneList, var, var_os};
+use super::{AgentPane, AgentSample, HerdrError, PaneEntry, PaneIds, PaneList, var, var_os};
 use crate::logln;
 
 /// The coding agents reviewr can send to, by program name or reported app.
@@ -44,15 +36,20 @@ const AGENTS: &[&str] = &[
 const TERMINAL: &str = "com.superlogical.terminal";
 
 /// Whether reviewr runs in a Rex terminal and not for herdr, which names a pane or a socket.
-pub(super) fn active() -> bool {
+pub(crate) fn active() -> bool {
     var("REX_BLOCK").is_some()
         && var("HERDR_PANE_ID").is_none()
         && var("HERDR_WORKSPACE_ID").is_none()
         && var_os("HERDR_SOCKET_PATH").is_none()
 }
 
+/// Whether `name`, a program path or an app, names a coding agent.
+pub(crate) fn is_agent(name: &str) -> bool {
+    AGENTS.contains(&crate::proc::program_name(name))
+}
+
 /// The `rex` CLI: the one beside the server that started this terminal, else `rex` on `PATH`.
-fn rex_bin() -> PathBuf {
+pub(crate) fn rex_bin() -> PathBuf {
     var_os("REX_BIN_DIR")
         .map(|dir| PathBuf::from(dir).join("rex"))
         .filter(|path| path.is_file())
@@ -91,7 +88,7 @@ fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, HerdrError> {
 }
 
 /// The session this terminal belongs to, asked once.
-fn session_id() -> Option<String> {
+pub(crate) fn session_id() -> Option<String> {
     static SESSION: OnceLock<Option<String>> = OnceLock::new();
     SESSION
         .get_or_init(|| {
@@ -107,7 +104,7 @@ fn session_id() -> Option<String> {
 }
 
 /// This terminal's (session, block) ids, standing in for herdr's (workspace, pane).
-pub(super) fn ids() -> PaneIds {
+pub(crate) fn ids() -> PaneIds {
     PaneIds { workspace: session_id(), pane: var("REX_BLOCK") }
 }
 
@@ -185,14 +182,33 @@ struct StatusRecord {
 }
 
 /// One session read: its agents, its terminals, and its windows' labels.
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     pub(super) agents: Vec<AgentPane>,
     pub(super) panes: PaneList,
     pub(super) tabs: HashMap<String, String>,
+    pub(crate) session: String,
+}
+
+impl Snapshot {
+    /// The agents turn tracking samples, every one but terminal `me`, each by its block.
+    pub(crate) fn samples(&self, me: &str) -> Vec<(String, AgentSample)> {
+        self.agents
+            .iter()
+            .filter(|agent| agent.is_agent_other_than(Some(me)))
+            .map(|agent| {
+                let sample = AgentSample {
+                    status: agent.status(),
+                    cwd: agent.cwd.clone(),
+                    workspace: agent.workspace_id.clone(),
+                };
+                (agent.pane_id.clone(), sample)
+            })
+            .collect()
+    }
 }
 
 /// Read the session: every terminal, and what runs and reports in each.
-pub(super) fn snapshot() -> Result<Snapshot, HerdrError> {
+pub(crate) fn snapshot() -> Result<Snapshot, HerdrError> {
     let session = session_id().ok_or(HerdrError::Unanswered)?;
     let view: View = parse(&call(&["window", "ls", "-s", &session, "--json"])?)?;
     let mut tabs = HashMap::new();
@@ -260,18 +276,25 @@ pub(super) fn snapshot() -> Result<Snapshot, HerdrError> {
             });
         }
     }
-    Ok(Snapshot { agents, panes: PaneList { panes }, tabs })
+    Ok(Snapshot { agents, panes: PaneList { panes }, tabs, session: view.session_id })
 }
 
 /// The agent a terminal runs: a known program in the foreground, else a known reporting app.
 fn agent_of(foreground: &ProcessEntry, records: &[StatusRecord]) -> Option<String> {
-    let known = |name: &str| {
-        let name = crate::proc::program_name(name);
-        AGENTS.contains(&name).then(|| name.to_owned())
-    };
     let running = [foreground.argv0.as_deref(), foreground.name.as_deref()];
     let reporting = records.iter().flat_map(|r| [r.effective_app.as_deref(), r.app.as_deref()]);
-    running.into_iter().chain(reporting).flatten().find_map(known)
+    running
+        .into_iter()
+        .chain(reporting)
+        .flatten()
+        .find(|name| is_agent(name))
+        .map(|name| crate::proc::program_name(name).to_owned())
+}
+
+/// The herdr spelling of what terminal `block`'s programs report now; `None` if it can't be read.
+pub(crate) fn status_of(block: &str) -> Option<&'static str> {
+    let json = call(&["block", "call", "-b", block, "program_status"]).ok()?;
+    parse::<Statuses>(&json).ok().map(|statuses| state_of(&statuses.records))
 }
 
 /// The herdr spelling of what the terminal's programs report: the most pressing state wins.

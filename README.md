@@ -31,7 +31,7 @@ reviewr never edits your files, never sends on its own, and never posts to your 
 
 ## Requirements
 
-- **herdr ≥ 0.9.3** and **git**.
+- **herdr ≥ 0.9.3** or **[Rex](https://www.superlogical.com/rex)**, and **git**.
 - A terminal with **24-bit color**.
 - **macOS, Linux, or Windows.**
 - For the PR tab only: **`gh`**, **`glab`**, or **`az`** (with the `azure-devops` extension), logged in.
@@ -60,6 +60,39 @@ on any repo. Everything but **Send** and the **last turn** scope works:
 ```bash
 herdr-reviewr ~/some/repo
 ```
+
+### In Rex
+
+In a [Rex](https://www.superlogical.com/rex) terminal, everything works, Send and the last turn
+scope included, through the `rex` CLI. reviewr finds the agents in the Rex session by their
+foreground program or the app their
+[Program Status](https://www.superlogical.com/rex/docs/build/program-status.md) reports name
+(Claude Code, Codex, Pi, OpenCode, Gemini CLI and others), reads their state from those
+reports, and follows them with `rex events`. Its config lives in `~/.config/reviewr/config.toml`.
+
+To toggle it beside the focused pane, add an action to `~/.config/rex/init.lua`:
+
+```lua
+rex.action{
+  name  = "reviewr_open",
+  title = "reviewr: Open Review Pane",
+  run   = function(ctx)
+    local p = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+    local dir = p and p.foreground and p.foreground.cwd or os.getenv("HOME")
+    rex.session.new_split{
+      anchor_id = ctx.block_id, direction = "horizontal", side = "after", ratio = 0.4,
+      focus = true,
+      layout = rex.layout.block{
+        flavor  = "com.superlogical.terminal.shell",
+        options = { command = { "herdr-reviewr", dir }, cwd = dir },
+      },
+    }
+  end,
+}
+rex.bind("shift+cmd+r", "reviewr_open")
+```
+
+herdr wins when reviewr runs in a herdr pane inside a Rex terminal.
 
 ## Quick start
 

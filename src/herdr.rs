@@ -13,7 +13,7 @@ use crate::logln;
 use crate::turn::Status;
 use serde::Deserialize;
 
-mod rex;
+pub(crate) mod rex;
 
 #[derive(Debug, Deserialize)]
 struct AgentList {

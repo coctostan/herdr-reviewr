@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **reviewr works in [Rex](https://www.superlogical.com/rex) terminals**, Send and the last turn scope included. It finds the agents in the Rex session by their foreground program or the app their Program Status reports name, pastes the review into the one you pick, and follows their turns with `rex events`. Its config lives in `~/.config/reviewr/config.toml`. herdr still wins inside a herdr pane.
+
 ## [0.52.2] — 2026-11-15
 
 ### Fixed
